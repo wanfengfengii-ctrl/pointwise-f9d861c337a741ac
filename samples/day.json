@@ -1,0 +1,7 @@
+{
+  "profile_names": ["A", "B"],
+  "pages": [
+    {"map_id": "river-walk", "side": "left", "width": 100, "direction": "reverse", "print_x": 10, "print_span": [15, 65]},
+    {"map_id": "river-walk", "side": "right", "width": 120, "direction": "forward", "print_x": 25, "print_span": [30, 90]}
+  ]
+}
