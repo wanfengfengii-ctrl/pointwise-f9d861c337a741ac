@@ -24,6 +24,7 @@ class MakeReceipt:
     style: dict
     trial_id: str
     request_id: str
+    custody: bool = False
 
 
 def build_receipt(loaded: LoadedTicket, trial: Trial, request_id: str, receipt_id: str) -> MakeReceipt:
@@ -32,6 +33,7 @@ def build_receipt(loaded: LoadedTicket, trial: Trial, request_id: str, receipt_i
         receipt_id, ticket.order_id, ticket.ticket_id, loaded.claim_id,
         ticket.proof_id, ticket.edition_id, ticket.map_id, ticket.side, ticket.paper_width,
         list(ticket.seam), dict(ticket.style), trial.trial_id, request_id,
+        ticket.custody,
     )
 
 

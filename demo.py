@@ -60,10 +60,21 @@ def run_demo(workshop):
     }
 
 
+def run_custody_demo(workshop):
+    """Run the published day custody scenarios and return their business records."""
+    from custody_checks import completed, cutoff, refusal
+
+    return [refusal(workshop), cutoff(workshop), completed(workshop)]
+
+
 def main():
     with WorkshopFixture() as workshop:
         record = run_demo(workshop)
     print('POINTWISE_SCENARIO ' + json.dumps(record, ensure_ascii=False, sort_keys=True))
+    with WorkshopFixture() as custody_workshop:
+        custody_records = run_custody_demo(custody_workshop)
+    for custody_record in custody_records:
+        print('POINTWISE_SCENARIO ' + json.dumps(custody_record, ensure_ascii=False, sort_keys=True))
 
 
 if __name__ == '__main__':

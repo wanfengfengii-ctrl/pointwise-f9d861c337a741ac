@@ -13,7 +13,7 @@ class IssueConflict(ValueError):
         self.details = reasons
 
 
-def issue_fixed_order(store: OrderStore, proof_id: str, style: str) -> dict:
+def issue_fixed_order(store: OrderStore, proof_id: str, style: str, *, custody: bool = False) -> dict:
     proof = get_proof(store.database, proof_id)
     if not proof.availability.supports_both(style):
         excluded = {}
@@ -25,10 +25,10 @@ def issue_fixed_order(store: OrderStore, proof_id: str, style: str) -> dict:
                 excluded[side] = fit['reason']
         raise IssueConflict(excluded)
     order_id = uuid4().hex
-    tickets = build_counterparts(order_id, proof, style)
+    tickets = build_counterparts(order_id, proof, style, custody=custody)
     order = {
         'order_id': order_id, 'proof_id': proof_id, 'edition_id': proof.edition_id,
-        'map_id': proof.map_id, 'style': dict(tickets['left'].style),
+        'map_id': proof.map_id, 'style': dict(tickets['left'].style), 'custody': custody,
     }
     store.save_pair(order, tickets)
     return {**order, 'tickets': {side: asdict(ticket) for side, ticket in tickets.items()}}

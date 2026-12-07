@@ -6,7 +6,7 @@
 
 - 签发端的 `POST /pair-orders` 可附布尔值 `custody`。省略或传 `false` 时按普通单办理。选 `true` 时，工单和两张台单都标为护纸交件，领取和装载后仍可识别。每个工单只有这一轮。
 - 台端的 `POST /bench/{side}/custody` 收 `receipt_id`、`request_id`、`action`。`receipt_id` 为本台该单的制作首执号，`action` 可为 `protect`、`reject` 或 `release`。`release` 可附 `evidence`，值为调用方带来的完整原件对象。成功返回 200，正文含 `order_id`、`receipt_id`、`side`、`action`、`original`。`GET /bench/{side}/custody/{receipt_id}` 查本台原件，正文的 `actions` 按已办动作列出各 `original`。
-- 验收端的 `GET /join-custody` 返回 `commit_at`，取 `both_protected` 或 `first_join`。四端使用工作室公布的同一口径。
+- 验收端的 `GET /join-custody` 返回 `commit_at`，取 `both_protected` 或 `first_join`。四端使用工作室公布的同一口径。本工作室固定采用 `first_join`（验收首次正式签存为停止截止点）；该常量由 `app/custody/policy.py` 统一持有，四个服务的 `GET /join-custody` 均返回同一值。
 - `POST /joins` 沿用 `order_id` 和 `receipts`。护纸单首签再交 `protections`，即左、右各一份完整护纸原件的数组。两组数组均不区分左右提交顺序。已核的拒交或停止优先挡住新签交。拒交台恢复可查后，仍只带两张旧制作首执的送验也须被拒绝。成功的旧交件字段照常返回，新增 `protections` 按 `left`、`right` 保存用于签交的护纸原件。用 `GET /joins/{join_id}` 领回该份冻结结果。
 - `POST /joins/{order_id}/stop` 收 `request_id`，可附 `evidence` 数组，携带本单已取得的护纸或拒交原件。可用拒交原件办成或核回停止。成功返回 200，含 `order_id`、`state` 为 `stopped`，以及停止 `original`。`GET /joins/orders/{order_id}` 返回 `state`、`join_id`、`missing` 及 `evidence`。`state` 为 `pending`、`protected`、`stopped` 或 `joined`。`protected` 表示验收已核齐双护且尚未签交。未签交的 `join_id` 为 `null`，`evidence` 列验收当前已核的处置依据。查询不办理护纸、退纸、停止或签交。
 

@@ -12,7 +12,7 @@
 python3 -B -m app.workshop issuer --db issuer.sqlite3 --port 8100 --claim-key foldout-local
 python3 -B -m app.workshop left --db left.sqlite3 --port 8101 --claim-key foldout-local
 python3 -B -m app.workshop right --db right.sqlite3 --port 8102 --claim-key foldout-local
-python3 -B -m app.workshop joins --db joins.sqlite3 --port 8103 --left-url http://127.0.0.1:8101 --right-url http://127.0.0.1:8102
+python3 -B -m app.workshop joins --db joins.sqlite3 --port 8103 --claim-key foldout-local --left-url http://127.0.0.1:8101 --right-url http://127.0.0.1:8102
 ```
 
 ## 一天的工作

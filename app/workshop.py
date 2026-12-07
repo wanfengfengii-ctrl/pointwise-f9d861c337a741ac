@@ -14,9 +14,26 @@ from app.bench.make import MakeConflict, make_fixed
 from app.bench.receipts import ReceiptReplayConflict, get_receipt
 from app.bench.store import BenchStore
 from app.bench.trial import InvalidTrialInterval, record_trial
+from app.bench.custody import (
+    CustodyActionConflict,
+    UnknownCustodyReceipt,
+    apply_custody_action,
+    custody_view,
+    install_bench_custody,
+)
+from app.custody.original import CustodyInputError, CustodyOriginalError
+from app.custody import policy as custody_policy
 from app.joins.evidence import JoinEvidenceConflict
 from app.joins.finalize import finalize_join, install_joins
 from app.joins.read import UnknownJoin, read_join
+from app.joins.custody import (
+    CustodyConflict,
+    CustodyPending,
+    UnknownCustodyOrder,
+    get_order_status,
+    install_intake_custody,
+    stop_order,
+)
 from app.orders.claim import Claim, ClaimConflict, UnknownOrder, claim_ticket
 from app.orders.counterparts import Ticket
 from app.orders.issue import IssueConflict, issue_fixed_order
@@ -69,10 +86,13 @@ class ArchiveUnavailable(RuntimeError):
 
 
 ERRORS = (
-    ((InputError, EditionInputError, InvalidTrialInterval), 422, 'invalid_input'),
-    ((NoRoute, UnknownEdition, UnknownProof, UnknownOrder, UnknownReceipt, UnknownJoin), 404, 'not_found'),
+    ((InputError, EditionInputError, InvalidTrialInterval, CustodyInputError), 422, 'invalid_input'),
+    ((NoRoute, UnknownEdition, UnknownProof, UnknownOrder, UnknownReceipt, UnknownJoin,
+      UnknownCustodyReceipt, UnknownCustodyOrder), 404, 'not_found'),
     ((IssueConflict, ClaimConflict, VoidConflict, BenchTicketConflict, MakeConflict,
-      ReceiptReplayConflict, JoinEvidenceConflict), 409, 'conflict'),
+      ReceiptReplayConflict, JoinEvidenceConflict,
+      CustodyActionConflict, CustodyConflict, CustodyOriginalError), 409, 'conflict'),
+    ((CustodyPending,), 202, 'pending_review'),
     ((ArchiveUnavailable,), 503, 'archive_unavailable'),
 )
 HANDLED_ERRORS = tuple(error for group, _, _ in ERRORS for error in group)
@@ -105,6 +125,8 @@ class Issuer:
         self.orders = OrderStore(database)
 
     def dispatch(self, method, path, body):
+        if method == 'GET' and path == ('join-custody',):
+            return 200, {'commit_at': custody_policy.COMMIT_AT}
         match method, path:
             case 'POST', ('profiles',):
                 try:
@@ -120,8 +142,13 @@ class Issuer:
             case 'GET', ('proofs', proof_id):
                 return 200, get_proof(self.database, proof_id).snapshot()
             case 'POST', ('pair-orders',):
-                _fields(body, 'proof_id', 'style')
-                return 201, issue_fixed_order(self.orders, _text(body, 'proof_id'), _text(body, 'style'))
+                _fields(body, 'proof_id', 'style', optional=('custody',))
+                custody = body.get('custody', False)
+                if not isinstance(custody, bool):
+                    raise InputError('custody must be a boolean when provided')
+                return 201, issue_fixed_order(
+                    self.orders, _text(body, 'proof_id'), _text(body, 'style'), custody=custody,
+                )
             case 'POST', ('pair-orders', order_id, 'claim'):
                 _fields(body, 'side')
                 side = _text(body, 'side')
@@ -138,6 +165,7 @@ class Issuer:
 class Bench:
     def __init__(self, database, side, claim_key):
         self.store = BenchStore(database, side)
+        install_bench_custody(database)
         self.claim_key = claim_key
 
     def _checked_claim(self, envelope):
@@ -152,6 +180,8 @@ class Bench:
         return Claim(value['claim_id'], Ticket(**value['ticket']))
 
     def dispatch(self, method, path, body):
+        if method == 'GET' and path == ('join-custody',):
+            return 200, {'commit_at': custody_policy.COMMIT_AT}
         if len(path) < 3 or path[:2] != ('bench', self.store.side):
             if len(path) >= 3 and path[0] == 'bench' and path[1] in SIDES:
                 raise BenchTicketConflict('Request belongs to the other bench')
@@ -174,14 +204,20 @@ class Bench:
                     raise UnknownReceipt('Receipt does not exist')
                 basis = resolve_loaded_ticket(self.store, receipt.ticket_id)
                 return 200, {'receipt': asdict(receipt), 'loaded': asdict(basis)}
+            case 'POST', ('custody',):
+                return 200, apply_custody_action(self.store.database, self.store.side, self.claim_key, body)
+            case 'GET', ('custody', receipt_id):
+                return 200, custody_view(self.store.database, self.store.side, receipt_id)
         raise NoRoute('Unknown bench route')
 
 
 class Intake:
-    def __init__(self, database, archive_urls):
+    def __init__(self, database, archive_urls, claim_key=None):
         self.database = database
         self.archive_urls = archive_urls
+        self.claim_key = claim_key
         install_joins(database)
+        install_intake_custody(database)
 
     def _archive(self, side, receipt_id):
         base = self.archive_urls[side].rstrip('/')
@@ -197,14 +233,47 @@ class Intake:
         except (URLError, TimeoutError, OSError, ValueError) as error:
             raise ArchiveUnavailable(f'{side} bench archive could not supply its original') from error
 
+    def _custody_archive(self, side, receipt_id):
+        base = self.archive_urls[side].rstrip('/')
+        url = f'{base}/bench/{side}/custody/{quote(receipt_id, safe="")}'
+        try:
+            with build_opener(ProxyHandler({})).open(url, timeout=4) as response:
+                return json.load(response)
+        except HTTPError as error:
+            with error:
+                if error.code == 404:
+                    return None
+            raise ArchiveUnavailable(f'{side} bench custody archive could not supply its originals') from error
+        except (URLError, TimeoutError, OSError, ValueError) as error:
+            raise ArchiveUnavailable(f'{side} bench custody archive could not supply its originals') from error
+
+    def _custody_key(self):
+        if not isinstance(self.claim_key, str) or not self.claim_key:
+            raise InputError('Custody processing requires the shared studio claim key')
+        return self.claim_key
+
     def dispatch(self, method, path, body):
         match method, path:
             case 'POST', ('joins',):
-                _fields(body, 'order_id', optional=('receipts',))
-                joined = finalize_join(self.database, _text(body, 'order_id'), body.get('receipts'), self._archive)
+                _fields(body, 'order_id', optional=('receipts', 'protections'))
+                protections = body.get('protections')
+                if protections is not None and not isinstance(protections, list):
+                    raise InputError('protections must be an array of two original objects')
+                joined = finalize_join(
+                    self.database, _text(body, 'order_id'), body.get('receipts'), self._archive,
+                    protections=protections, custody_archive=self._custody_archive,
+                    claim_key=self.claim_key,
+                )
                 return 200, asdict(joined)
             case 'GET', ('joins', join_id):
                 return 200, read_join(self.database, join_id)
+            case 'GET', ('joins', 'orders', order_id):
+                return 200, get_order_status(self.database, order_id)
+            case 'POST', ('joins', order_id, 'stop'):
+                _fields(body, 'request_id', optional=('evidence',))
+                return 200, stop_order(self.database, self._custody_key(), order_id, body)
+            case 'GET', ('join-custody',):
+                return 200, {'commit_at': custody_policy.COMMIT_AT}
         raise NoRoute('Unknown intake route')
 
 
@@ -238,10 +307,17 @@ class WorkshopHandler(BaseHTTPRequestHandler):
         except HANDLED_ERRORS as error:
             for kinds, status, code in ERRORS:
                 if isinstance(error, kinds):
-                    payload = {'error': code, 'message': str(error)}
-                    if isinstance(error, IssueConflict):
-                        payload['details'] = error.details
+                    if isinstance(error, CustodyPending):
+                        status = 202
+                        payload = error.body
+                    else:
+                        payload = {'error': code, 'message': str(error)}
+                        if isinstance(error, IssueConflict):
+                            payload['details'] = error.details
                     break
+        except Exception as error:  # keep the HTTP contract on an unexpected failure
+            status = 500
+            payload = {'error': 'internal_error', 'message': str(error)}
         data = json.dumps(payload, ensure_ascii=True, allow_nan=False).encode('utf-8')
         try:
             self.send_response(status)
@@ -258,7 +334,7 @@ def build_workshop(role, database_path, *, port=0, claim_key=None, archive_urls=
     if role == 'joins':
         if not archive_urls or archive_urls.keys() != set(SIDES) or not all(archive_urls.values()):
             raise ValueError('Intake needs the left and right archive URLs')
-        application = Intake(database, archive_urls)
+        application = Intake(database, archive_urls, claim_key=claim_key)
     elif role == 'issuer' or role in SIDES:
         if not isinstance(claim_key, str) or not claim_key:
             raise ValueError('Issuer and benches need the same nonempty claim key')
